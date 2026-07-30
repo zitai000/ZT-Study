@@ -1,239 +1,208 @@
 # UI 框架
 
-目标：以 KradGame 当前 UI/MVC 实战框架为参考，剥离可复用的 UI 系统核心，并通过自定义资源加载适配层接入自己的项目。
+## 实践目标
 
-## 当前选择
+在 Unity 中建立一套可持续学习和复用的 UI/MVC 框架：
 
-采用方案二：UI/MVC 框架迁移，资源后端重新适配。
+- Controller 负责界面流程和生命周期。
+- View 负责组件引用与显示。
+- Model 负责界面运行状态。
+- Resource 层负责资源获取、实例创建和释放。
+- 业务代码只依赖框架抽象，不直接绑定具体资源后端。
 
-核心方向：
-
-```text
-你的项目业务 / UI
-  -> UGUIMVC 核心
-    -> BaseResLoader
-      -> 自己项目的 ResLoaderService
-        -> Resources / YooAsset / Addressables
-```
-
-这个方案不直接搬 KradGame 的完整资源系统，也不先做学习版框架。目标是用真实项目方式迁移：先跑通 UI，再接对象池，再接资源后端，最后再接热更。
-
-## 为什么选这个方案
-
-KradGame 的 UI/MVC 框架和资源系统是解耦的。UI 框架通过 `BaseResLoader.GetResInstance<T>()` 获取 prefab，不直接依赖 `XGAsset.ResourceSystem` 或旧 `ResourceManager`。
-
-这样做的价值是：
-
-- UI 框架可以复用到不同项目。
-- 资源后端可以替换，不影响 UI Controller 写法。
-- 后续接热更时，业务仍然只关心资源路径。
-- 可以逐步迁移，不需要一次性搬完整 KradGame 工程生态。
-
-代价是：
-
-- 需要明确启动注册顺序。
-- `BaseResLoader` 是静态入口，未注册时要有错误保护。
-- UI Controller 的 `GetResource()` 依赖运行时路径，资源缺失需要工具或日志辅助检查。
-- 异步加载、对象池和热更不能一开始全塞进来，否则迁移复杂度会失控。
-
-## 第一阶段目标
-
-第一阶段只追求一件事：在自己的 Unity 项目中，用迁移后的 UI/MVC 核心打开一个 Demo UI。
-
-验收标准：
+当前工程目录：
 
 ```text
-1. 项目启动时注册 ResLoaderService。
-2. BaseResLoader 能拿到当前项目的资源加载实现。
-3. DemoController.GetResource() 返回 UI prefab 路径。
-4. OpenUI<DemoController>() 能创建 prefab 并挂载 Controller。
-5. OnUIInit / OnUIOpen / OnUIClose 生命周期能正常触发。
-6. CloseUI 后节点和事件没有明显残留。
+Assets/Scripts/ZTFramework/UI/
+Assets/Scripts/ZTFramework/Resource/
+Assets/Scripts/ZTFramework/Core/
+Assets/Scripts/Game/
+Assets/Resources/UI/
 ```
 
-第一阶段暂不接：
+## 当前架构
 
 ```text
-对象池
-热更
-分包下载
-场景加载框架
-KradGame 业务 Controller
-UIGNGBaseController 项目特化能力
+业务入口
+  -> UIManager / UICreation
+    -> UIBaseController
+      -> UIBaseView
+      -> UIBaseModel
+      -> BaseResLoader
+        -> IResService
+          -> IResLoader
+            -> ResourcesResLoader
 ```
 
-## 建议迁移文件
+UI 层只通过 `BaseResLoader` 使用资源能力。资源实现可以根据项目阶段替换，Controller 和 View 不需要知道底层使用的是 `Resources`、YooAsset 还是 Addressables。
 
-优先迁移 UGUIMVC 的核心运行时代码：
+## MVC 职责
+
+### Controller
+
+- 打开和关闭界面。
+- 组织 View 与 Model。
+- 注册和注销交互事件。
+- 协调资源请求、异步流程与子界面。
+- 处理界面生命周期。
+
+### View
+
+- 保存 UGUI 组件引用。
+- 提供展示和交互入口。
+- 不保存业务真相。
+- 不主动访问资源系统或外部 Service。
+
+### Model
+
+- 保存界面显示需要的运行时状态。
+- 提供状态变化和刷新依据。
+- 不复制配置或服务端数据形成第二份真相。
+
+## 生命周期
+
+建议保持清晰且可验证的顺序：
 
 ```text
-UIBaseController.cs
-UIBaseModel.cs
-UIBaseView.cs
-UIBaseScene.cs
-UICreation.cs
-UIModelManager.cs
-UIEmptyController.cs
-NameUI.cs
-IUIBeforeOpenPrepare.cs
-UIEasyList.cs
-UIEasyListItemController.cs
-UIRoot.cs
-UISafeAreaRoot.cs
-UISafeAreaPanel.cs
-UICanvasReorder.cs
-UIEventTrigger.cs
-UIItemReference.cs
-UIItemVariable.cs
-UIItemGroup.cs
+创建 Controller
+  -> 获取或创建 Prefab 实例
+  -> 初始化 View
+  -> OnUIInit
+  -> OnUIOpen
+  -> 刷新界面
+  -> OnUIClose
+  -> 注销事件
+  -> 释放实例
 ```
 
-资源抽象保留：
+关闭 UI 时优先调用资源服务的 `ReleaseInstance`。这样实例是否直接销毁、进入对象池，或交给资源系统回收，都由资源层统一决定。
+
+## View 字段导出
+
+需要由程序访问的节点挂载 `UIItemVariable`：
+
+- `ExportName` 必须显式填写。
+- 同一个 Prefab 内不能重名。
+- `CustomExportTypeName` 必须对应节点上的真实组件。
+- 普通布局和纯视觉节点不需要导出。
+
+在 Unity 中选择单个 Prefab、多个 Prefab 或文件夹，执行：
 
 ```text
-IResLoader
-BaseResLoader
-IResService（可选，若项目需要 ServiceManager）
+ZT Framework/UI/Export Selected View
 ```
 
-第一阶段可以先不迁移 `PendingRequestHelper`，它更偏协议请求 pending 管理，不是 UI 框架启动必需能力。
+工具会：
 
-## 需要改造的依赖
+1. 递归查找 Prefab。
+2. 校验导出字段。
+3. 生成 `UIBaseView` 子类。
+4. 写入 `UIItemReference`。
+5. 在 Console 输出每个 Prefab 的成功、跳过或失败结果。
 
-KradGame 的 UGUIMVC 依赖这些项目工具：
+生成的 View 默认位于：
 
 ```text
-BSLog
-SimplePool
-AddMissingComponent
-SetGameObjectActive
-UGUIExt 扩展方法
-UIButtonSound
-GameEngine / BaseGame 相关类型
-FH.UI 相关类型
+Assets/Scripts/Game/Generated/UIViews/
 ```
 
-迁移时不要把所有依赖都硬搬。建议处理方式：
+## 资源注册
 
-```text
-BSLog -> 替换为 UnityEngine.Debug 或自己的 Log 工具
-SimplePool -> 第一版可替换为 new List / Clear，后续再补轻量池
-AddMissingComponent -> 自己实现一个 Component 扩展方法
-SetGameObjectActive -> 自己实现一个 GameObject 扩展方法
-UIButtonSound -> 第一版移除或做空实现
-GameEngine / BaseGame -> 第一版不接场景框架时先隔离
-FH.UI -> 检查具体用途，必要时替换为本项目 UI 类型
-```
-
-原则：第一版只保留 UI 生命周期和打开关闭能力，其他依赖先降级或隔离。
-
-## 自定义资源加载适配层
-
-第一版可以先写一个最小 `ResourcesResLoader`：
+框架在加载 UI 前需要注册资源服务：
 
 ```csharp
-public sealed class ResourcesResLoader : IResLoader
-{
-    public T GetRes<T>(string resPath) where T : class
-    {
-        return Resources.Load(resPath) as T;
-    }
-
-    public T GetResInstance<T>(string resPath) where T : class
-    {
-        var prefab = Resources.Load<GameObject>(resPath);
-        if (prefab == null)
-            return null;
-
-        var go = Object.Instantiate(prefab);
-        if (typeof(Component).IsAssignableFrom(typeof(T)))
-            return go.GetComponent(typeof(T)) as T ?? go.AddComponent(typeof(T)) as T;
-
-        return go as T;
-    }
-}
+BaseResLoader.CurrentService = new ResourcesResService();
 ```
 
-启动时注册：
+注册的意义是把“使用资源”和“实现资源加载”分开：
 
-```csharp
-BaseResLoader.m_resloader = new ResourcesResLoader();
-```
+- UI Controller 只表达需要哪个资源。
+- `IResService` 负责实例的创建和释放。
+- `IResLoader` 负责读取具体资源。
+- 更换资源后端时，业务 UI 不需要整体改写。
 
-等 UI 打开关闭跑通后，再把 `ResourcesResLoader` 换成 `YooAssetResLoader` 或 `AddressablesResLoader`。
+未注册资源服务时应立即输出明确错误，避免资源请求静默失败。
 
-## 后续资源后端选择
+## 资源阶段
 
-推荐路线：
+### 当前阶段
+
+使用 `ResourcesResLoader` 和 `ResourcesResService` 跑通：
+
+- 同步加载。
+- Prefab 实例化。
+- UI 打开与关闭。
+- 统一实例释放。
+- View 字段生成。
+
+### 对象池阶段
+
+在 `IResService` 内增加对象池策略：
+
+- 关闭 UI 时回收实例。
+- 再次打开时重置并复用。
+- 明确池容量和淘汰规则。
+- 验证事件、状态和动画不会残留。
+
+### 异步资源阶段
+
+接入 YooAsset 或 Addressables 时，需要补充：
+
+- 异步加载句柄。
+- 重复请求合并。
+- 引用计数。
+- 加载取消。
+- 下载和加载失败处理。
+- 场景切换时的资源释放边界。
+
+UI 层继续依赖资源抽象，不直接调用具体资源系统 API。
+
+## 热更新思路
+
+资源热更新通常分为：
 
 ```text
-Demo 阶段：Resources
-实战阶段：YooAsset 或 Addressables
-商业热更阶段：YooAsset / 自研资源系统 / 公司资源系统
+启动资源：
+启动入口、更新界面、版本配置和最小初始化资源。
+
+运行时资源：
+正式 UI、场景、配置、特效和音频。
 ```
 
-选择 YooAsset 的理由：更贴近商业项目热更、分包、下载、缓存管理场景。
+启动资源必须能在资源系统初始化前读取。运行时资源在版本检查、清单更新和必要下载完成后，由正式资源后端加载。
 
-选择 Addressables 的理由：Unity 官方生态，团队接受度更高，文档和编辑器集成更标准。
-
-无论选择哪个后端，UI 层都不应该直接调用资源后端，而是继续通过 `BaseResLoader` 或项目自己的资源服务入口。
-
-## Boot 资源与 Runtime 资源
-
-迁移时必须分清两类资源：
+典型流程：
 
 ```text
-Boot 资源：
-启动入口、热更 UI、PatchSettings、最小初始化配置。
-这些必须在资源系统初始化前可用，可以放 Resources 或 StreamingAssets。
-
-Runtime 资源：
-正式 UI prefab、配置表、场景、特效、音频。
-这些应该在资源系统初始化完成后，通过资源后端加载。
+启动
+  -> 初始化本地资源能力
+  -> 获取远端版本
+  -> 更新资源清单
+  -> 下载必要资源
+  -> 切换正式资源服务
+  -> 进入游戏
 ```
 
-KradGame 也是这个思路：启动入口用 `Resources`，正式资源走 `ResourceSystem`。
-
-## 第一版目录建议
-
-在自己的 Unity 项目中可以这样放：
+## 当前实践验收
 
 ```text
-Assets/Scripts/Framework/UI/MVC/
-Assets/Scripts/Framework/UI/Runtime/
-Assets/Scripts/Framework/Resource/
-Assets/Scripts/Game/UI/Demo/
-Resources/UI/Demo/DemoPanel.prefab
+1. 启动时完成资源服务注册。
+2. DemoController 能通过资源 ID 创建 UI。
+3. View 字段可以自动生成并正确绑定。
+4. UI 生命周期按预期触发。
+5. 关闭 UI 时实例由资源服务统一释放。
+6. 连续打开关闭 20 次没有重复事件和残留节点。
+7. 资源不存在时有明确错误日志。
+8. Unity 工程保持无编译错误。
 ```
 
-第一版不要追求目录完美，只要边界清楚：UI 框架、资源适配、业务 Demo 分开即可。
-
-## 风险清单
-
-迁移时重点检查：
+## 后续实践顺序
 
 ```text
-1. BaseResLoader 是否在任何 UI 打开前完成注册。
-2. Controller.GetResource() 返回路径是否和资源后端规则一致。
-3. UI prefab 上是否已经挂了 Controller，或需要运行时 AddComponent。
-4. OnUIOpen 注册的事件是否在 OnUIClose 反注册。
-5. CloseUI 后子 Controller 是否一起关闭。
-6. Demo 连续打开关闭 20 次是否有重复事件、残留节点、异常日志。
-7. 资源加载失败时是否有明确错误，而不是静默返回 null。
+1. 完善 Demo UI 的打开、刷新和关闭。
+2. 为资源服务加入轻量对象池。
+3. 增加异步加载接口和加载状态。
+4. 选择 YooAsset 或 Addressables 实现正式资源后端。
+5. 验证版本更新、下载、缓存和资源释放。
+6. 再结合场景加载框架验证跨场景生命周期。
 ```
-
-## 下一步实践
-
-下一步先做第一阶段 Demo：
-
-```text
-1. 准备一个干净 Unity 项目。
-2. 迁移 UGUIMVC 最小文件集。
-3. 补齐 Log、Pool、Component 扩展等最小依赖。
-4. 写 ResourcesResLoader 并注册。
-5. 创建 DemoController + DemoPanel.prefab。
-6. 从一个入口脚本调用 OpenUI<DemoController>()。
-7. 验证打开、关闭、生命周期日志。
-```
-
-这一步完成后，再讨论对象池和 YooAsset / Addressables 接入。
